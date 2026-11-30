@@ -3,6 +3,7 @@
 판정 기준은 같은 폴더의 02_판정기준표.md 를 그대로 AI에게 전달한다 (기준표 = 단일 원본).
 """
 
+import time
 from pathlib import Path
 from typing import Literal
 
@@ -66,6 +67,14 @@ SYSTEM_PROMPT = f"""너는 한국 기업의 ESG·법무팀에서 환경성 표�
 FALLBACK_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
 RETRYABLE = (429, 500, 503, 504)
 
+# 한도 초과(429)·혼잡한 모델은 잠시 건너뛴다 → 다음 요청부터 바로 예비 모델로 (응답 지연 방지)
+COOLDOWN_SEC = {429: 30 * 60, "other": 5 * 60}
+_cooldown_until: dict[str, float] = {}
+
+
+def _cool_down(model: str, code) -> None:
+    _cooldown_until[model] = time.time() + COOLDOWN_SEC.get(code, COOLDOWN_SEC["other"])
+
 
 def analyze(
     api_key: str,
@@ -84,7 +93,7 @@ def analyze(
     client = genai.Client(
         api_key=api_key,
         http_options=types.HttpOptions(
-            timeout=45_000,  # ms. 응답이 없으면 45초 후 예비 모델로
+            timeout=30_000,  # ms. 응답이 없으면 30초 후 예비 모델로
             retry_options=types.HttpRetryOptions(attempts=1),
         ),
     )
@@ -101,6 +110,9 @@ def analyze(
         temperature=0.2,
     )
     candidates = [model] + ([m for m in FALLBACK_MODELS if m != model] if fallback else [])
+    if fallback:
+        ready = [m for m in candidates if _cooldown_until.get(m, 0) < time.time()]
+        candidates = ready or candidates[-1:]  # 전부 쉬는 중이면 마지막 예비 모델이라도 시도
     last_err: Exception | None = None
     for m in candidates:
         try:
@@ -108,11 +120,13 @@ def analyze(
         except errors.APIError as e:
             if e.code in RETRYABLE:
                 last_err = e
+                _cool_down(m, e.code)
                 continue
             raise
         except Exception as e:  # 시간 초과(httpx timeout) 등 네트워크 오류도 예비 모델로 넘김
             if "timeout" in type(e).__name__.lower() or "timed out" in str(e).lower():
                 last_err = e
+                _cool_down(m, "other")
                 continue
             raise
         report = resp.parsed if resp.parsed is not None else Report.model_validate_json(resp.text)
