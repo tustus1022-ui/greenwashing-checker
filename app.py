@@ -5,6 +5,12 @@ import streamlit as st
 
 from checker import DEFAULT_MODEL, LEGAL_NAMES, PRINCIPLE_NAMES, analyze
 
+def is_blank(s: str) -> bool:
+    """AI가 '없음'을 '-', '_', '－', '해당없음' 등 여러 모양으로 적는 경우를 모두 빈 값으로 본다"""
+    s = s.strip()
+    return s in ("", "없음", "해당없음") or all(c in "-_－—–" for c in s)
+
+
 RISK_STYLE = {"높음": "🔴", "중간": "🟠", "낮음": "🟢", "해당없음": "⚪", "판단보류": "❔"}
 
 # 심사위원·처음 쓰는 사람이 바로 눌러 볼 수 있는 예시 (가상의 문구)
@@ -144,12 +150,16 @@ if submitted:
     for f in report.findings:
         with st.expander(f"{RISK_STYLE[f.risk]} [{f.risk}] {f.sentence}", expanded=f.risk in ("높음", "중간")):
             principles = ", ".join(f"{p} {PRINCIPLE_NAMES.get(p, '')}" for p in f.principles) or "없음"
-            legal = f"{f.legal_type} {LEGAL_NAMES.get(f.legal_type, '')}".strip() if f.legal_type not in ("-", "") else "없음"
-            st.markdown(f"**위반원칙** {principles}  \n**예상위반유형** {legal} · **TerraChoice** {', '.join(f.terrachoice) or '-'}")
+            # AI가 위반 없음을 '-' 대신 'l2', '_' 등으로 적는 경우가 있어 코드표에 있는 값만 표시
+            code = f.legal_type.strip().upper()
+            legal = f"{code} {LEGAL_NAMES[code]}" if code in LEGAL_NAMES and f.principles else "없음"
+            sins = [s for s in f.terrachoice if not is_blank(s)]
+            st.markdown(f"**위반원칙** {principles}  \n**예상위반유형** {legal} · **TerraChoice** {', '.join(sins) or '-'}")
             st.markdown(f"**판단근거** {f.rationale}")
-            if f.similar_case and f.similar_case != "-":
+            if not is_blank(f.similar_case):
                 st.markdown(f"**유사사례** {f.similar_case}")
-            st.markdown(f"**보완하면 쓸 수 있어요** {f.needed_info}")
+            if not is_blank(f.needed_info):
+                st.markdown(f"**보완하면 쓸 수 있어요** {f.needed_info}")
             if f.risk not in ("해당없음",) and f.revision.strip() != f.sentence.strip():
                 st.success(f"수정안: {f.revision}")
 
